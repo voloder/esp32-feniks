@@ -1,0 +1,17 @@
+# Camera config with WiFi password - never commit
+firmware/feniks_camera/config.h
+
+# Backend runtime data (alert database, snapshots)
+backend/data/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

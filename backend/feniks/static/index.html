@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FENIKS wildfire watch</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 3c2 5 8 8 8 15a8 8 0 0 1-16 0c0-3 1.5-5 3-6.5.3 2.5 1.5 4 3 4.5-1-4 0-9 2-13z' fill='%23e0452b'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header id="status" class="status status--clear" role="status" aria-live="assertive">
+  <div class="brand">
+    <svg class="brand__mark" viewBox="0 0 32 32" aria-hidden="true">
+      <path d="M16 3c2 5 8 8 8 15a8 8 0 0 1-16 0c0-3 1.5-5 3-6.5.3 2.5 1.5 4 3 4.5-1-4 0-9 2-13z" fill="currentColor"/>
+    </svg>
+    <span class="brand__name">Feniks</span>
+  </div>
+
+  <div class="status__main">
+    <p id="status-title" class="status__title">Connecting…</p>
+    <p id="status-detail" class="status__detail"></p>
+  </div>
+
+  <div class="status__side">
+    <button id="ack-all" class="btn btn--on-alarm" hidden>Acknowledge</button>
+    <button id="sound-toggle" class="btn btn--quiet" aria-pressed="false">Turn on alarm sound</button>
+    <time id="clock" class="clock"></time>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="view" aria-label="Camera view">
+    <nav id="camera-tabs" class="tabs" aria-label="Cameras"></nav>
+
+    <div id="frame" class="frame">
+      <canvas id="canvas" width="640" height="480"></canvas>
+      <div id="frame-caption" class="frame__caption"></div>
+      <div id="frame-empty" class="frame__empty">
+        <p>Waiting for the first photo from the camera.</p>
+        <p class="muted">Check that the camera is powered and that BACKEND_HOST in its config.h is this computer's IP address.</p>
+      </div>
+    </div>
+
+    <div class="controls" aria-label="Camera controls">
+      <div class="pan">
+        <button class="btn btn--icon" id="pan-left" aria-label="Turn left">&#9664;</button>
+        <input id="pan-slider" type="range" min="45" max="135" step="1" value="90" aria-label="Camera direction">
+        <button class="btn btn--icon" id="pan-right" aria-label="Turn right">&#9654;</button>
+        <button class="btn" id="pan-center">Center</button>
+      </div>
+      <div class="toggles">
+        <button class="btn" id="patrol" aria-pressed="false">Patrol</button>
+        <button class="btn" id="flash" aria-pressed="false">Flash</button>
+        <label class="select">
+          <span class="visually-hidden">Photo resolution</span>
+          <select id="framesize"></select>
+        </label>
+      </div>
+    </div>
+
+    <dl id="telemetry" class="telemetry"></dl>
+  </section>
+
+  <aside class="side">
+    <section class="panel" aria-labelledby="alerts-heading">
+      <h2 id="alerts-heading">Open alerts</h2>
+      <ol id="alerts" class="alerts"></ol>
+      <p id="alerts-empty" class="empty">No open alerts. New detections appear here with a photo and a direction.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="map-heading">
+      <h2 id="map-heading">Map</h2>
+      <div id="map" class="map"></div>
+      <p class="muted small">The shaded wedge is where the camera is looking. Red lines point towards detections.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="history-heading">
+      <h2 id="history-heading">Closed alerts</h2>
+      <ol id="history" class="history"></ol>
+      <p id="history-empty" class="empty">Nothing closed yet.</p>
+    </section>
+  </aside>
+</main>
+
+<template id="alert-template">
+  <li class="alert">
+    <img class="alert__photo" alt="">
+    <div class="alert__body">
+      <p class="alert__kind"></p>
+      <p class="alert__meta"></p>
+      <p class="alert__state"></p>
+      <div class="alert__actions">
+        <button class="btn btn--small" data-action="show">Show</button>
+        <button class="btn btn--small" data-action="acknowledge">Acknowledge</button>
+        <button class="btn btn--small btn--fire" data-action="confirmed">Confirmed fire</button>
+        <button class="btn btn--small" data-action="false_alarm">False alarm</button>
+      </div>
+    </div>
+  </li>
+</template>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
