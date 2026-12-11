@@ -1,180 +1,75 @@
-# FENIKS: wildfire early warning prototype
+# FENIKS: wildfire detection demo
 
-An ESP32-CAM sends a photo every second to a backend that looks for fire and
-smoke with a pretrained AI model. A dashboard for the fire station shows the
-live view, raises an alarm with sound and browser notifications, and points
-on a map in the direction of the detection.
-
-![Dashboard during an alarm](docs/dashboard-alarm.jpg)
+An ESP32-CAM sends a photo to a Python server every second. The server uses
+an AI model to look for flames, draws a box around them, logs when a fire
+appears or disappears, and tells the camera where to point.
 
 ```
- ESP32-CAM  --- photo every 1 s (HTTP POST) --->  Backend (Python)  <--- live updates --->  Dashboard
- + pan servo <-- reply: pan / flash / interval --  YOLO fire & smoke model                  (browser)
+ESP32-CAM  ── POST /upload (photo, every 1 s) ──►  server.py ── AI model (YOLOv8)
+   ▲                                                  │
+   └──────── reply: "angle=90  flash=0" ◄─────────────┘
+                                                      │
+                               browser ◄── dashboard (photo, fire status, log, buttons)
 ```
 
-The camera only ever *sends*, so the same design works unchanged when Wi-Fi is
-later replaced by a 4G modem.
+## Files
 
-## What's in the repo
-
-| Folder | Contents |
+| File | What it does |
 |---|---|
-| `firmware/feniks_camera/` | ESP32-CAM sketch: photo upload, pan servo, over-the-air updates |
-| `backend/` | Detection server and the dashboard (`backend/feniks/static/`) |
-| `tools/fake_camera.py` | Sends a video or photos to the backend as if it were a camera (for demos) |
+| `server.py` | The whole server: AI detection, the `/upload` endpoint for the camera, and the dashboard |
+| `camera/camera.ino` | ESP32-CAM program: takes a photo, sends it, applies the reply |
+| `fire_log.txt` | Created when the server runs; every fire event with date and time |
 
-## How detection works
+## How it works
 
-1. **Model:** [`rabahdev/fire-smoke-yolov8n`](https://huggingface.co/rabahdev/fire-smoke-yolov8n),
-   a YOLOv8n model trained on the public D-Fire dataset (21,000+ real fire and
-   smoke images). It's downloaded automatically on first start. It runs in
-   about 100 ms per photo on an ordinary laptop CPU; no graphics card is needed.
-2. **Lighting:** every photo is classified as day, dusk, night or washed out
-   (haze or overexposure). Unless it's daylight, the backend also analyses a
-   corrected copy: brightness lifted with a gamma curve, sensor noise smoothed,
-   and local contrast boosted (CLAHE). The results of both are merged. In
-   testing on darkened, noisy test images, this found smoke the plain model
-   missed (for example confidence 0.23 → 0.74). The dashboard then shows the
-   brightened image, so the operator can see what the model saw.
-3. **Night glow:** at night, bright orange or yellow regions are also flagged
-   as possible fire, because flames in the dark are often just a glowing blob.
-   White lights (street lamps, car headlights) are ignored.
-4. **Confirmation:** one detection never raises an alarm on its own. An alert
-   needs fire or smoke in **3 of the last 5 photos**, which filters out
-   one-off mistakes.
-5. **Bearing:** from the camera's compass heading, its pan angle and where the
-   smoke is in the photo, the backend estimates the direction of the fire and
-   draws it on the map.
+1. **Every second** the camera takes a photo and sends it to `/upload` as an HTTP POST.
+2. The server runs the **AI model** on it: [`rabahdev/fire-smoke-yolov8n`](https://huggingface.co/rabahdev/fire-smoke-yolov8n),
+   a YOLOv8 model trained on the public D-Fire dataset of fire and smoke photos.
+   We only use its *fire* class. Every flame it is at least 35% sure about gets a red box.
+3. The server **logs** an event when fire first appears, and again when no fire
+   has been seen for 5 seconds. It doesn't log every photo.
+4. The **reply** to the same POST tells the camera everything it needs:
+   ```
+   angle=90
+   flash=0
+   ```
+   The camera turns the servo to that angle and switches the flash on or off.
+5. The **dashboard** asks the server for the status once per second (`/status`)
+   and shows the latest photo (`/photo.jpg`). Its buttons send the new angle or
+   flash state to `/control`, and the camera receives it in its next reply.
 
-The camera firmware helps too: automatic exposure with extended low-light
-exposure (AEC2), automatic gain up to 16×, and bad-pixel correction.
+## Run the server
 
-![Night photo shown brightened](docs/dashboard-night.jpg)
-
-**Limits worth stating in a demo:** the model can miss very faint or distant
-smoke, and fog, low cloud, dust or steam can trigger false alarms. That's why
-alerts need confirmation over several photos, and why a person confirms each
-alert on the dashboard. At night, smoke itself is close to invisible to any
-normal camera; only the fire's glow can be seen.
-
-## 1. Run the backend (Windows)
-
-You need [Python 3.10–3.13](https://www.python.org/downloads/) ("Add python.exe to PATH" ticked during install).
+Python 3.10 or newer:
 
 ```bat
-cd backend
-python -m venv .venv
-.venv\Scripts\activate
 pip install -r requirements.txt
-python -m feniks
+python server.py
 ```
 
-The first install downloads PyTorch (several hundred MB) and the first start
-downloads the model (6 MB). The server then prints:
+The first start downloads the AI model (6 MB). Then open **http://localhost:8000**.
+If Windows Firewall asks, allow Python on private networks, so the camera can connect.
 
-```
-  Dashboard:        http://localhost:8000
-  For the camera:   BACKEND_HOST "192.168.1.50", BACKEND_PORT 8000
-```
+To find the IP address for the camera, run `ipconfig` and look for "IPv4 Address".
 
-Open the dashboard address in a browser. When Windows Firewall asks whether
-Python may accept connections, allow it on **private networks**, otherwise the
-camera can't reach the server.
+## Flash the camera
 
-On the dashboard, click **Turn on alarm sound** once (browsers only allow sound
-after a click), and allow notifications when asked.
+1. Open `camera/camera.ino` in the Arduino IDE.
+2. At the top, fill in `WIFI_SSID`, `WIFI_PASSWORD`, and the computer's IP address in `SERVER_URL`.
+3. Board: **AI Thinker ESP32-CAM**. Upload (IO0 to GND, press RST, upload, remove the jumper, press RST).
+4. The Serial Monitor (115200 baud) shows the WiFi connection and any upload errors.
 
-## 2. Flash the camera
+## Test without the camera
 
-1. In `firmware/feniks_camera/`, copy `config.example.h` to **`config.h`** and
-   fill in your Wi-Fi name and password, plus the `BACKEND_HOST` address the
-   server printed. `config.h` is ignored by git, so your password stays private.
-2. Open `feniks_camera.ino` in the Arduino IDE.
-3. **Tools → Board:** AI Thinker ESP32-CAM.
-   **Tools → Partition Scheme:** *Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS)*.
-4. Upload over USB once (IO0 to GND, press RST, upload, remove the jumper, press RST).
-   After that you can upload over Wi-Fi: pick the network port `feniks-cam1`
-   in **Tools → Port**. The password is `camflash` (change `OTA_PASSWORD` in `config.h`).
-
-The small red LED on the back of the camera stays lit while the backend can't
-be reached and goes out once photos are being delivered.
-
-**Wiring:** servo signal → IO13, servo + → 5V, servo − → GND. Keep a large
-capacitor (1500 µF worked well) on the 5V rail to stop servo current spikes
-from resetting the board.
-
-## 3. Demo without a fire
-
-`tools/fake_camera.py` behaves exactly like the ESP32: it sends one photo per
-second and follows the pan commands. Run it in a second terminal, from the
-repository folder:
+Send any photo to the server the same way the camera does:
 
 ```bat
-backend\.venv\Scripts\activate
-python tools\fake_camera.py wildfire.mp4            REM a wildfire video
-python tools\fake_camera.py photos\                 REM a folder of photos
-python tools\fake_camera.py wildfire.mp4 --night    REM simulate dusk/night
-python tools\fake_camera.py webcam                  REM your laptop webcam
-python tools\fake_camera.py wildfire.mp4 --camera cam2   REM a second camera
+curl -X POST --data-binary @fire.jpg -H "Content-Type: image/jpeg" http://localhost:8000/upload
 ```
 
-Wildfire videos and photos are available on Wikimedia Commons, or use images
-from the D-Fire dataset. Pointing the real camera at a wildfire video playing
-on a monitor also works well.
+The reply is the camera's instructions (`angle=90`, `flash=0`), and the dashboard shows the photo with boxes.
 
-## Using the dashboard
+## Credits
 
-- **Status strip (top):** green when all is clear. It flashes red during an
-  unacknowledged alarm and shows the type of detection and its bearing.
-- **Open alerts:** each alert has the photo with the strongest detection.
-  - *Acknowledge* silences the alarm.
-  - *Show* turns the camera to where the alert was seen.
-  - Close each alert as *Confirmed fire* or *False alarm*. After a false alarm,
-    that camera is silenced for 2 minutes, so the same harmless thing doesn't
-    keep re-triggering.
-- **Map:** the shaded wedge is the camera's current view. Red or amber lines
-  point towards detections (dashed once no longer detected).
-- **Camera controls:** pan left/right (hold to keep turning), *Patrol* steps
-  through 3 positions every 10 s, plus flash and resolution. A new alert stops
-  patrol and keeps the camera pointed at the fire.
-
-## Camera locations
-
-Edit `backend/cameras.json` to set each camera's name, map position and
-compass `heading` (the direction it faces at the centre pan position, 0 = north,
-90 = east). A camera with an ID that's not in the file still works and appears
-automatically, just without a map position.
-
-```json
-{
-  "cam1": { "name": "Camera 1", "location": "Demo site",
-            "lat": 43.8563, "lon": 18.4131, "heading": 180, "fov": 66, "pan_direction": 1 }
-}
-```
-
-If a higher pan angle turns your camera *anticlockwise*, set `pan_direction` to `-1`.
-
-## Settings
-
-All backend settings can be changed with environment variables, for example
-`set FENIKS_SMOKE_CONFIDENCE=0.4` before `python -m feniks`. See
-`backend/feniks/config.py` for the full list: confidence thresholds, frames
-needed to confirm an alert, how long until an alert counts as ended, port, and
-a different model (`FENIKS_MODEL_PATH` takes any Ultralytics model with
-fire/flame/smoke classes).
-
-## Toward deployment
-
-- **4G:** a SIM7600 or A7670 modem on the free pins IO14/IO15 can carry the same
-  HTTP uploads. Plan for its 2A current spikes: a separate supply path and a
-  large capacitor at the modem.
-- **Power:** a solar panel and a larger battery, with a longer photo interval
-  at night or when nothing is happening (the backend can change the interval).
-- **Online backend:** run the server on a cloud machine so the dashboard is
-  reachable from any fire station.
-
-## Credits and licences
-
-- Detection model: [rabahdev/fire-smoke-yolov8n](https://huggingface.co/rabahdev/fire-smoke-yolov8n), AGPL-3.0.
-- Training data: D-Fire dataset (Venâncio et al.).
-- [Ultralytics YOLO](https://github.com/ultralytics/ultralytics) (AGPL-3.0), FastAPI, OpenCV, Leaflet, OpenStreetMap.
+AI model: rabahdev/fire-smoke-yolov8n (AGPL-3.0), trained on the D-Fire dataset.
+Built with Ultralytics YOLO, Flask and OpenCV.
