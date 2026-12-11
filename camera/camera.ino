@@ -11,12 +11,15 @@
  *     flash=0
  *
  * Arduino IDE: Board = "AI Thinker ESP32-CAM"
+ *              Partition Scheme = "Minimal SPIFFS (1.9MB APP with OTA)"
+ *              (needed for OTA = uploading new code over WiFi)
  * Wiring:      servo signal -> IO13, servo + -> 5V, servo - -> GND
  */
 
 #include "esp_camera.h"
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <ArduinoOTA.h>
 #include "driver/ledc.h"
 #include "soc/soc.h"
 #include "soc/rtc_cntl_reg.h"
@@ -27,6 +30,10 @@ const char* WIFI_PASSWORD = "your-wifi-password";
 // IP address of the computer running server.py (shown when it starts)
 const char* SERVER_URL    = "http://192.168.1.50:8000/upload";
 const int   INTERVAL_MS   = 1000;   // send a photo every second
+
+// OTA: after one USB upload, pick "feniks-camera" under Tools > Port
+const char* OTA_NAME      = "feniks-camera";
+const char* OTA_PASSWORD  = "camflash";
 
 const int SERVO_PIN = 13;
 const int FLASH_PIN = 4;            // the bright white LED on the board
@@ -152,6 +159,11 @@ void setup() {
   }
   Serial.print("\nConnected, IP address: ");
   Serial.println(WiFi.localIP());
+
+  // Allow uploading new code over WiFi
+  ArduinoOTA.setHostname(OTA_NAME);
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+  ArduinoOTA.begin();
 }
 
 void loop() {
@@ -163,7 +175,9 @@ void loop() {
     WiFi.reconnect();
   }
 
-  // wait for the rest of the second
-  long remaining = INTERVAL_MS - (long)(millis() - start);
-  if (remaining > 0) delay(remaining);
+  // Wait for the rest of the second, checking for OTA uploads meanwhile
+  while (millis() - start < INTERVAL_MS) {
+    ArduinoOTA.handle();
+    delay(10);
+  }
 }

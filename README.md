@@ -56,8 +56,11 @@ To find the IP address for the camera, run `ipconfig` and look for "IPv4 Address
 
 1. Open `camera/camera.ino` in the Arduino IDE.
 2. At the top, fill in `WIFI_SSID`, `WIFI_PASSWORD`, and the computer's IP address in `SERVER_URL`.
-3. Board: **AI Thinker ESP32-CAM**. Upload (IO0 to GND, press RST, upload, remove the jumper, press RST).
-4. The Serial Monitor (115200 baud) shows the WiFi connection and any upload errors.
+3. Board: **AI Thinker ESP32-CAM**, Partition Scheme: **Minimal SPIFFS (1.9MB APP with OTA)**.
+   Upload once over USB (IO0 to GND, press RST, upload, remove the jumper, press RST).
+4. After that you can upload over WiFi (OTA): pick **feniks-camera** under Tools → Port.
+   The password is `camflash` (set in `OTA_PASSWORD`). Keep the same partition scheme for every upload.
+5. The Serial Monitor (115200 baud) shows the WiFi connection and any upload errors.
 
 ## Test without the camera
 
