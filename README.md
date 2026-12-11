@@ -56,7 +56,7 @@ The first start downloads the AI model (6 MB). Then open **http://localhost:8000
 2. At the top, fill in `WIFI_SSID` and `WIFI_PASSWORD`.
 3. Board: **AI Thinker ESP32-CAM**, Partition Scheme: **Minimal SPIFFS (1.9MB APP with OTA)**.
    Upload once over USB (IO0 to GND, press RST, upload, remove the jumper, press RST).
-4. After that you can upload over WiFi (OTA): pick **feniks-camera** under Tools → Port.
+4. After that you can upload over WiFi (OTA): pick **fire-detection** under Tools → Port.
    The password is `camflash` (set in `OTA_PASSWORD`). Keep the same partition scheme for every upload.
 5. The Serial Monitor (115200 baud) shows the camera's IP address. Put it into `CAMERA_IP` in `server.py`.
 6. Test it in a browser: `http://<camera-ip>/capture` should show a photo.
