@@ -1,14 +1,12 @@
 /*
  * FENIKS - wildfire detection camera (AI-Thinker ESP32-CAM)
  *
- * Every second the camera:
- *   1. takes a photo,
- *   2. sends it to the server with an HTTP POST,
- *   3. reads the server's reply and turns the servo / switches the flash.
+ * The camera is a small web server. The Python server (server.py) calls
+ * these three addresses every second:
  *
- * The reply from the server looks like this:
- *     angle=90
- *     flash=0
+ *   GET /capture          -> returns a photo (JPEG)
+ *   GET /servo?angle=90   -> turns the camera (45..135 degrees)
+ *   GET /flash?on=1       -> flash LED on (on=0 turns it off)
  *
  * Arduino IDE: Board = "AI Thinker ESP32-CAM"
  *              Partition Scheme = "Minimal SPIFFS (1.9MB APP with OTA)"
@@ -18,7 +16,7 @@
 
 #include "esp_camera.h"
 #include <WiFi.h>
-#include <HTTPClient.h>
+#include <WebServer.h>
 #include <ArduinoOTA.h>
 #include "driver/ledc.h"
 #include "soc/soc.h"
@@ -27,17 +25,16 @@
 // ===================== Settings (change these) =====================
 const char* WIFI_SSID     = "your-wifi-name";
 const char* WIFI_PASSWORD = "your-wifi-password";
-// IP address of the computer running server.py (shown when it starts)
-const char* SERVER_URL    = "http://192.168.1.50:8000/upload";
-const int   INTERVAL_MS   = 1000;   // send a photo every second
 
-// OTA: after one USB upload, pick "feniks-camera" under Tools > Port
-const char* OTA_NAME      = "feniks-camera";
+// OTA: after one USB upload, pick "fire-detection" under Tools > Port
+const char* OTA_NAME      = "fire-detection";
 const char* OTA_PASSWORD  = "camflash";
 
 const int SERVO_PIN = 13;
 const int FLASH_PIN = 4;            // the bright white LED on the board
 const bool SERVO_INVERT = true;     // flips left/right to match our mounting
+
+WebServer server(80);               // web server on the normal HTTP port
 
 // ===================== Camera =====================
 void setupCamera() {
@@ -57,7 +54,7 @@ void setupCamera() {
   config.jpeg_quality = 12;               // 0-63, lower = better quality
   config.fb_count     = 2;
   config.fb_location  = CAMERA_FB_IN_PSRAM;
-  config.grab_mode    = CAMERA_GRAB_LATEST;  // always send the newest photo
+  config.grab_mode    = CAMERA_GRAB_LATEST;  // always give the newest photo
 
   if (esp_camera_init(&config) != ESP_OK) {
     Serial.println("Camera failed to start, restarting...");
@@ -104,38 +101,32 @@ void setServoAngle(int angle) {
   ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_4);
 }
 
-// ===================== Server reply =====================
-// Finds "key=" in the reply and returns the number after it (-1 if missing).
-int readValue(String reply, String key) {
-  int start = reply.indexOf(key + "=");
-  if (start < 0) return -1;
-  return reply.substring(start + key.length() + 1).toInt();
-}
-
-// ===================== Send one photo =====================
-void sendPhoto() {
+// ===================== Web server addresses =====================
+// GET /capture -> take a photo and send it back as a JPEG
+void handleCapture() {
   camera_fb_t* photo = esp_camera_fb_get();
   if (!photo) {
-    Serial.println("Could not take a photo");
+    server.send(500, "text/plain", "Could not take a photo");
     return;
   }
-
-  HTTPClient http;
-  http.begin(SERVER_URL);
-  http.addHeader("Content-Type", "image/jpeg");
-  int code = http.POST(photo->buf, photo->len);
+  server.setContentLength(photo->len);
+  server.send(200, "image/jpeg", "");
+  server.sendContent((const char*)photo->buf, photo->len);
   esp_camera_fb_return(photo);         // free the photo memory
+}
 
-  if (code == 200) {
-    String reply = http.getString();
-    int angle = readValue(reply, "angle");
-    int flash = readValue(reply, "flash");
-    if (angle >= 0) setServoAngle(constrain(angle, 45, 135));
-    if (flash >= 0) digitalWrite(FLASH_PIN, flash == 1 ? HIGH : LOW);
-  } else {
-    Serial.printf("Upload failed: %d\n", code);
-  }
-  http.end();
+// GET /servo?angle=90 -> turn the camera
+void handleServo() {
+  int angle = constrain(server.arg("angle").toInt(), 45, 135);
+  setServoAngle(angle);
+  server.send(200, "text/plain", String(angle));
+}
+
+// GET /flash?on=1 -> flash on, /flash?on=0 -> flash off
+void handleFlash() {
+  bool on = server.arg("on") == "1";
+  digitalWrite(FLASH_PIN, on ? HIGH : LOW);
+  server.send(200, "text/plain", on ? "ON" : "OFF");
 }
 
 // ===================== Main program =====================
@@ -157,8 +148,14 @@ void setup() {
     delay(500);
     Serial.print(".");
   }
-  Serial.print("\nConnected, IP address: ");
+  Serial.print("\nConnected. Put this IP into server.py: ");
   Serial.println(WiFi.localIP());
+
+  // The three addresses the Python server uses
+  server.on("/capture", handleCapture);
+  server.on("/servo", handleServo);
+  server.on("/flash", handleFlash);
+  server.begin();
 
   // Allow uploading new code over WiFi
   ArduinoOTA.setHostname(OTA_NAME);
@@ -167,17 +164,6 @@ void setup() {
 }
 
 void loop() {
-  unsigned long start = millis();
-
-  if (WiFi.status() == WL_CONNECTED) {
-    sendPhoto();
-  } else {
-    WiFi.reconnect();
-  }
-
-  // Wait for the rest of the second, checking for OTA uploads meanwhile
-  while (millis() - start < INTERVAL_MS) {
-    ArduinoOTA.handle();
-    delay(10);
-  }
+  server.handleClient();   // answer requests from server.py
+  ArduinoOTA.handle();     // check for new code over WiFi
 }
