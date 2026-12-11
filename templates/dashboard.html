@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FENIKS</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #1b2620;
+      color: #e6eadf;
+      margin: 0;
+    }
+
+    #banner {
+      padding: 18px;
+      font-size: 28px;
+      font-weight: bold;
+      text-align: center;
+      background: #2e6b4f;
+    }
+
+    #banner.fire {
+      background: #d63b22;
+    }
+
+    main {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 20px;
+      padding: 20px;
+      justify-content: center;
+    }
+
+    #photo {
+      width: 640px;
+      max-width: 100%;
+      border-radius: 8px;
+      background: #000;
+    }
+
+    .controls {
+      margin-top: 12px;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    button {
+      font-size: 16px;
+      padding: 10px 16px;
+      border: 0;
+      border-radius: 6px;
+      background: #3b5246;
+      color: #fff;
+      cursor: pointer;
+    }
+
+    button.on {
+      background: #e9a23b;
+      color: #000;
+    }
+
+    #log {
+      width: 420px;
+      max-width: 100%;
+    }
+
+    #log li {
+      padding: 6px 0;
+      border-bottom: 1px solid #33453b;
+      font-family: monospace;
+    }
+
+    .muted {
+      color: #9aa79a;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="banner">Connecting...</div>
+  <main>
+    <section>
+      <img id="photo" alt="Latest camera photo">
+      <div class="controls">
+        <button onclick="turn(-10)">&#9664; Left</button>
+        <button onclick="setAngle(90)">Center</button>
+        <button onclick="turn(10)">Right &#9654;</button>
+        <span id="angle" class="muted"></span>
+        <button id="flash" onclick="toggleFlash()">Flash</button>
+      </div>
+    </section>
+    <section id="log">
+      <h2>Event log</h2>
+      <ul id="events">
+        <li class="muted">No events yet</li>
+      </ul>
+    </section>
+  </main>
+
+  <script>
+    let status = {};
+
+    // Ask the server for the latest state once per second.
+    async function refresh() {
+      status = await (await fetch("/status")).json();
+
+      const banner = document.getElementById("banner");
+      if (!status.camera_online) {
+        banner.textContent = "Camera offline";
+        banner.className = "";
+      } else if (status.fire) {
+        banner.textContent = "FIRE DETECTED (" + status.confidence + "% sure)";
+        banner.className = "fire";
+      } else {
+        banner.textContent = "No fire detected";
+        banner.className = "";
+      }
+
+      document.getElementById("photo").src = "/photo.jpg?t=" + Date.now();
+      document.getElementById("angle").textContent = "Angle: " + status.angle + "\u00b0";
+      document.getElementById("flash").className = status.flash ? "on" : "";
+      document.getElementById("events").innerHTML = status.events.length
+        ? status.events.map(e => "<li>" + e + "</li>").join("")
+        : "<li class='muted'>No events yet</li>";
+    }
+
+    function send(data) {
+      fetch("/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      }).then(refresh);
+    }
+    function setAngle(angle) { send({ angle: angle }); }
+    function turn(step) { send({ angle: status.angle + step }); }
+    function toggleFlash() { send({ flash: !status.flash }); }
+
+    setInterval(refresh, 1000);
+    refresh();
+  </script>
+</body>
+
+</html>
