@@ -4,16 +4,19 @@ FENIKS - wildfire detection demo server
 Every second the server:
   1. asks the ESP32 camera for a photo (GET http://<camera>/capture),
   2. runs the AI model on it and draws a box around any flames,
-  3. writes an entry to the log when fire appears or disappears,
-  4. tells the camera which angle and flash to use
+  3. turns the camera towards the fire, so it stays in the middle of the view,
+  4. saves an event (with the photo) in the database when fire appears or disappears,
+  5. tells the camera which angle and flash to use
      (GET /servo?angle=90 and GET /flash?on=0).
 
 The dashboard (http://localhost:8000) shows the latest photo, the fire
-status, the log, and buttons to turn the camera and switch the flash.
+status, the event log with photos, and buttons to turn the camera and
+switch the flash.
 
 Run:  python server.py
 """
 
+import sqlite3
 import threading
 import time
 from datetime import datetime
@@ -31,10 +34,38 @@ from ultralytics import YOLO
 PORT = 8000
 CAMERA_IP = "192.168.137.137"   # IP address of the ESP32 (shown in its Serial Monitor)
 INTERVAL = 1                    # seconds between photos
-MIN_CONFIDENCE = 0.35      # the AI must be at least 35% sure it sees fire
-FIRE_TIMEOUT = 5           # seconds without fire before we say "fire is gone"
-LOG_FILE = "fire_log.txt"
+MIN_CONFIDENCE = 0.35           # the AI must be at least 35% sure it sees fire
+FIRE_TIMEOUT = 5                # seconds without fire before we say "fire is gone"
 ANGLE_MIN, ANGLE_MAX = 45, 135
+FOLLOW_FIRE = True              # turn the camera towards a detected fire
+FOLLOW_DIRECTION = 1            # set to -1 if the camera turns away from the fire
+DB_FILE = "feniks.db"
+
+# ---------------------------------------------------------------------------
+# Database
+# One table with every event. Fire events also store the photo (as JPEG bytes).
+# ---------------------------------------------------------------------------
+def db():
+    return sqlite3.connect(DB_FILE)
+
+
+with db() as con:
+    con.execute("""CREATE TABLE IF NOT EXISTS events (
+                       id      INTEGER PRIMARY KEY AUTOINCREMENT,
+                       time    TEXT,
+                       message TEXT,
+                       photo   BLOB
+                   )""")
+
+
+def log_event(message, photo=None):
+    """Save an event (and optionally a JPEG photo) in the database."""
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    print(now, message)
+    with db() as con:
+        con.execute("INSERT INTO events (time, message, photo) VALUES (?, ?, ?)",
+                    (now, message, photo))
+
 
 # ---------------------------------------------------------------------------
 # AI model
@@ -55,24 +86,16 @@ last_photo_time = 0       # when we last got a photo from the camera
 last_fire_time = 0        # when fire was last seen
 fire_visible = False      # is there a fire right now?
 fire_confidence = 0.0     # how sure the AI is about the latest photo
-events = []               # log entries shown on the dashboard (newest first)
-
-
-def log_event(text):
-    """Save an event to the log file and show it on the dashboard."""
-    line = datetime.now().strftime("%Y-%m-%d %H:%M:%S") + "  " + text
-    print(line)
-    events.insert(0, line)
-    del events[50:]                      # keep the last 50 on the dashboard
-    with open(LOG_FILE, "a", encoding="utf-8") as f:
-        f.write(line + "\n")
 
 
 def detect_fire(image):
-    """Run the AI model on the photo, draw a red box around every flame,
-    and return the highest confidence found (0 if there is no fire)."""
+    """Run the AI model on the photo and draw a red box around every flame.
+    Returns (confidence, x) of the most certain flame, where x is its
+    horizontal position: 0 = left edge, 0.5 = middle, 1 = right edge.
+    Returns (0, None) if there is no fire."""
     result = model(image, conf=MIN_CONFIDENCE, verbose=False)[0]
-    best = 0.0
+    best, best_x = 0.0, None
+    width = image.shape[1]
     for box in result.boxes:
         class_name = model.names[int(box.cls)].lower()
         if "fire" not in class_name:     # ignore smoke, we only want flames
@@ -82,8 +105,18 @@ def detect_fire(image):
         cv2.rectangle(image, (x1, y1), (x2, y2), (0, 0, 255), 3)
         cv2.putText(image, f"FIRE {confidence:.0%}", (x1, max(20, y1 - 8)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
-        best = max(best, confidence)
-    return best
+        if confidence > best:
+            best, best_x = confidence, (x1 + x2) / 2 / width
+    return best, best_x
+
+
+def follow_fire(fire_x):
+    """Turn the camera so the fire moves towards the middle of the photo."""
+    offset = fire_x - 0.5             # -0.5 = far left, +0.5 = far right
+    if abs(offset) < 0.1:             # already close to the middle
+        return
+    step = round(offset * 30) * FOLLOW_DIRECTION   # up to 15 degrees per photo
+    camera["angle"] = max(ANGLE_MIN, min(ANGLE_MAX, camera["angle"] + step))
 
 
 def check_photo(jpeg_bytes):
@@ -94,21 +127,26 @@ def check_photo(jpeg_bytes):
     if image is None:
         return
 
-    fire_confidence = detect_fire(image)
+    fire_confidence, fire_x = detect_fire(image)
+    latest_photo = cv2.imencode(".jpg", image)[1].tobytes()
     now = time.time()
+    last_photo_time = now
+
     if fire_confidence > 0:
         last_fire_time = now
 
-    # Log only when the situation changes, not every second.
+    # Save an event only when the situation changes, not every second.
     if fire_confidence > 0 and not fire_visible:
         fire_visible = True
-        log_event(f"FIRE DETECTED ({fire_confidence:.0%} sure), camera angle {camera['angle']}")
+        log_event(f"FIRE DETECTED ({fire_confidence:.0%} sure), camera angle {camera['angle']}",
+                  photo=latest_photo)
     elif fire_visible and now - last_fire_time > FIRE_TIMEOUT:
         fire_visible = False
         log_event("Fire no longer visible")
 
-    latest_photo = cv2.imencode(".jpg", image)[1].tobytes()
-    last_photo_time = now
+    # Turn the camera towards the fire (takes effect with the next photo).
+    if fire_confidence > 0 and FOLLOW_FIRE:
+        follow_fire(fire_x)
 
 
 def camera_loop():
@@ -138,8 +176,22 @@ def photo():
     return Response(latest_photo, mimetype="image/jpeg")
 
 
+@app.route("/event_photo/<int:event_id>")
+def event_photo(event_id):
+    """The photo saved with an event."""
+    with db() as con:
+        row = con.execute("SELECT photo FROM events WHERE id = ?", (event_id,)).fetchone()
+    if row is None or row[0] is None:
+        return "No photo for this event", 404
+    return Response(row[0], mimetype="image/jpeg")
+
+
 @app.route("/status")
 def status():
+    with db() as con:
+        rows = con.execute("SELECT id, time, message, photo IS NOT NULL FROM events "
+                           "ORDER BY id DESC LIMIT 50").fetchall()
+    events = [{"id": r[0], "time": r[1], "message": r[2], "has_photo": bool(r[3])} for r in rows]
     return jsonify(
         fire=fire_visible,
         confidence=round(fire_confidence * 100),

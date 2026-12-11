@@ -1,8 +1,9 @@
 # FENIKS: wildfire detection demo
 
 The ESP32-CAM is a small web server. Every second, a Python server asks it for
-a photo, uses an AI model to look for flames, draws a box around them, logs when
-a fire appears or disappears, and tells the camera where to point.
+a photo, uses an AI model to look for flames, draws a box around them, turns the
+camera to follow the fire, saves every fire event with its photo in a database,
+and tells the camera where to point.
 
 ```
                  GET /capture  (photo, every 1 s)
@@ -19,7 +20,7 @@ server.py  ───────────────────────
 | `server.py` | Gets photos from the camera, runs the AI detection, logs events, serves the dashboard |
 | `templates/dashboard.html` | The dashboard page |
 | `camera/camera.ino` | ESP32-CAM program: answers `/capture`, `/servo` and `/flash` |
-| `fire_log.txt` | Created when the server runs; every fire event with date and time |
+| `feniks.db` | SQLite database, created when the server runs: every event, with the photo for fire events |
 
 ## How it works
 
@@ -27,12 +28,18 @@ server.py  ───────────────────────
 2. It runs the **AI model** on it: [`rabahdev/fire-smoke-yolov8n`](https://huggingface.co/rabahdev/fire-smoke-yolov8n),
    a YOLOv8 model trained on the public D-Fire dataset of fire and smoke photos.
    We only use its *fire* class. Every flame it is at least 35% sure about gets a red box.
-3. The server **logs** an event when fire first appears, and again when no fire
-   has been seen for 5 seconds. It doesn't log every photo.
-4. It then tells the camera the **angle** and **flash** to use:
+3. The server **saves an event** in the SQLite database (`feniks.db`) when fire first
+   appears, together with the photo, and again when no fire has been seen for
+   5 seconds. It doesn't save every photo.
+4. **Follow the fire:** if the flame is left or right of the middle of the photo,
+   the server turns the camera a few degrees towards it (further away = bigger
+   step, up to 15°), so the fire ends up centered. If the camera turns *away*
+   from the fire, set `FOLLOW_DIRECTION = -1` in `server.py`.
+5. It then tells the camera the **angle** and **flash** to use:
    `GET /servo?angle=90` and `GET /flash?on=0`.
-5. The **dashboard** asks the server for the status once per second (`/status`)
-   and shows the latest photo (`/photo.jpg`). Its buttons change the angle or
+6. The **dashboard** asks the server for the status once per second (`/status`)
+   and shows the latest photo (`/photo.jpg`). The event log shows each fire
+   event's photo (`/event_photo/<id>`); click it to open it full size. Its buttons change the angle or
    flash on the server (`/control`), and the camera gets them within a second.
 
 ## Run the server

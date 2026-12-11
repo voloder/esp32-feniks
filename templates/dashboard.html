@@ -74,6 +74,13 @@
       font-family: monospace;
     }
 
+    .thumb {
+      display: block;
+      width: 160px;
+      margin-top: 6px;
+      border-radius: 4px;
+    }
+
     .muted {
       color: #9aa79a;
     }
@@ -123,8 +130,13 @@
       document.getElementById("photo").src = "/photo.jpg?t=" + Date.now();
       document.getElementById("angle").textContent = "Angle: " + status.angle + "\u00b0";
       document.getElementById("flash").className = status.flash ? "on" : "";
+      // Each event: time + message, and a small photo for fire events (click to enlarge)
       document.getElementById("events").innerHTML = status.events.length
-        ? status.events.map(e => "<li>" + e + "</li>").join("")
+        ? status.events.map(e => "<li>" + e.time + "  " + e.message +
+            (e.has_photo
+              ? "<a href='/event_photo/" + e.id + "' target='_blank'>" +
+                "<img class='thumb' src='/event_photo/" + e.id + "'></a>"
+              : "") + "</li>").join("")
         : "<li class='muted'>No events yet</li>";
     }
 
