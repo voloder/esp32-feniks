@@ -2,3 +2,4 @@ feniks.db
 __pycache__/
 .venv/
 venv/
+trash.db

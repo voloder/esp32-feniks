@@ -81,7 +81,23 @@ curl -X POST --data-binary @fire.jpg -H "Content-Type: image/jpeg" http://localh
 
 The reply is the camera's instructions (`angle=…`, `flash=…`), and the dashboard shows the photo with boxes.
 
+## Litter detection (server_trash.py)
+
+Same camera, same sketch, same `/upload`: run `python server_trash.py` instead of
+`server.py` (only one at a time, both use port 8000). It looks for litter on the
+ground and boxes every piece with its type: bottle, can, plastic_bag_wrapper,
+paper_carton, cap_lid, straw, cup or other. It logs "LITTER FOUND: 2 can, 1 bottle"
+with the photo when litter appears, and "Area is clean" after 5 seconds without
+any. Events go to `trash.db`; the dashboard is `templates/dashboard_trash.html`.
+The camera doesn't follow litter; turn it with the dashboard buttons.
+
+Model: [`Shreya2911/ai-vision-litter-yolo11`](https://huggingface.co/Shreya2911/ai-vision-litter-yolo11)
+(YOLO11s fine-tuned on the TACO litter dataset, AGPL-3.0). It works best when the
+litter fills a decent part of the photo: point the camera down at the ground from
+about 1 m.
+
 ## Credits
 
-AI model: rabahdev/fire-smoke-yolov8n (AGPL-3.0), trained on the D-Fire dataset.
+AI models: rabahdev/fire-smoke-yolov8n (AGPL-3.0, D-Fire dataset) and
+Shreya2911/ai-vision-litter-yolo11 (AGPL-3.0, TACO dataset).
 Built with Ultralytics YOLO, Flask and OpenCV.
