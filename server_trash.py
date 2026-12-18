@@ -1,24 +1,29 @@
 """
 FENIKS - trash / litter detection demo server
 
-Same camera and same sketch as server.py (the ESP32 POSTs a photo to /upload
-every second), but this server looks for litter on the ground instead of fire.
-For every photo the server:
-  1. runs the AI model on it and draws a box around every piece of litter,
-  2. saves an event (with the photo) in the database when litter appears or disappears,
-  3. answers the camera with the angle and flash it should use:
+Same camera and same sketch as server.py, but this server looks for litter on
+the ground instead of fire. Two things run at the same time:
+
+  * /upload only keeps the newest photo and answers the camera right away
+    with the angle and flash it should use, so the camera never waits for the AI:
          angle=90
          flash=0
 
-The dashboard (http://localhost:8000) shows the latest photo, what was found,
-the event log with photos, and buttons to turn the camera and switch the flash.
+  * the AI loop (a background thread) takes the newest photo, as fast as the
+    computer can, draws a box around every piece of litter, and saves an event
+    (with the photo) in the database when litter appears or disappears.
+    Photos that arrive while the AI is busy are skipped: it always works on the newest one.
+
+The dashboard (http://localhost:8000) shows the latest checked photo, what was
+found, the event log with photos, and buttons to turn the camera and switch the flash.
 
 Run:  python server_trash.py      (run server.py OR this one, not both: same port)
 """
 
 import sqlite3
+import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from datetime import datetime
 
 import cv2
@@ -26,6 +31,7 @@ import numpy as np
 from flask import Flask, Response, jsonify, render_template, request
 from huggingface_hub import hf_hub_download
 from ultralytics import YOLO
+from waitress import serve
 
 # ---------------------------------------------------------------------------
 # Settings
@@ -77,8 +83,12 @@ print("Model ready. It knows these classes:", model.names)
 # Shared state (lives in memory while the server runs)
 # ---------------------------------------------------------------------------
 camera = {"angle": 90, "flash": False}   # what the ESP32 should do
-latest_photo = None       # last photo with boxes drawn on it (JPEG bytes)
+newest_photo = None       # newest photo from the camera, not checked by the AI yet
+new_photo = threading.Condition()        # wakes up the AI loop when a photo arrives
+latest_photo = None       # last checked photo, with boxes drawn on it (JPEG bytes)
 last_photo_time = 0       # when the camera last sent a photo
+upload_times = deque(maxlen=10)   # arrival times of the last 10 photos
+check_times = deque(maxlen=10)    # when the AI finished each of the last 10 photos
 last_trash_time = 0       # when litter was last seen
 trash_visible = False     # is there litter in view right now?
 summary = ""              # what is in the latest photo, e.g. "2 can, 1 bottle"
@@ -102,7 +112,7 @@ def detect_trash(image):
 
 def check_photo(jpeg_bytes):
     """Run the litter detection on one photo and update the state and the log."""
-    global latest_photo, last_photo_time, last_trash_time, trash_visible, summary
+    global latest_photo, last_trash_time, trash_visible, summary
 
     image = cv2.imdecode(np.frombuffer(jpeg_bytes, np.uint8), cv2.IMREAD_COLOR)
     if image is None:
@@ -111,12 +121,12 @@ def check_photo(jpeg_bytes):
     summary = detect_trash(image)
     latest_photo = cv2.imencode(".jpg", image)[1].tobytes()
     now = time.time()
-    last_photo_time = now
+    check_times.append(now)
 
     if summary:
         last_trash_time = now
 
-    # Save an event only when the situation changes, not every second.
+    # Save an event only when the situation changes, not for every photo.
     if summary and not trash_visible:
         trash_visible = True
         log_event(f"LITTER FOUND: {summary}, camera angle {camera['angle']}",
@@ -126,11 +136,29 @@ def check_photo(jpeg_bytes):
         log_event("Area is clean")
 
 
+def ai_loop():
+    """Runs forever in the background: check the newest photo, as fast as possible."""
+    global newest_photo
+    while True:
+        with new_photo:
+            while newest_photo is None:
+                new_photo.wait()            # sleep until the camera sends a photo
+            jpeg_bytes = newest_photo
+            newest_photo = None
+        check_photo(jpeg_bytes)
+
+
+def per_second(times):
+    """How many things per second happened, from a list of recent times."""
+    if len(times) < 2 or time.time() - times[-1] > 5:
+        return 0
+    return round((len(times) - 1) / (times[-1] - times[0]), 1)
+
 app = Flask(__name__)
 
 
 # ---------------------------------------------------------------------------
-# The camera calls this every second.
+# The camera calls this for every photo.
 # Request:  the photo as JPEG bytes
 # Response: what the camera should do, as plain text:
 #               angle=90
@@ -138,11 +166,15 @@ app = Flask(__name__)
 # ---------------------------------------------------------------------------
 @app.route("/upload", methods=["POST"])
 def upload():
+    global newest_photo, last_photo_time
     if not request.data:
         return "No photo received", 400
-    check_photo(request.data)
+    with new_photo:
+        newest_photo = request.data      # replaces a photo the AI hasn't reached yet
+        new_photo.notify()
+    last_photo_time = time.time()
+    upload_times.append(last_photo_time)
     return f"angle={camera['angle']}\nflash={int(camera['flash'])}\n"
-
 
 # ---------------------------------------------------------------------------
 # Used by the dashboard
@@ -174,6 +206,8 @@ def status():
         trash=bool(summary),
         summary=summary,
         camera_online=time.time() - last_photo_time < 5,
+        camera_fps=per_second(upload_times),
+        ai_fps=per_second(check_times),
         angle=camera["angle"],
         flash=camera["flash"],
         events=events,
@@ -198,5 +232,8 @@ def dashboard():
 
 if __name__ == "__main__":
     log_event("Server started")
-    # host="0.0.0.0" lets the ESP32 (and other devices) reach the server over WiFi
-    app.run(host="0.0.0.0", port=PORT, threaded=True)
+    threading.Thread(target=ai_loop, daemon=True).start()
+    # waitress keeps the camera's connection open between photos (Flask's own server doesn't).
+    # host="0.0.0.0" lets the ESP32 (and other devices) reach the server over WiFi.
+    print(f"Dashboard: http://localhost:{PORT}")
+    serve(app, host="0.0.0.0", port=PORT, threads=8)

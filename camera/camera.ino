@@ -1,10 +1,17 @@
 /*
  * FENIKS - wildfire detection camera (AI-Thinker ESP32-CAM)
  *
- * The camera is the client. Every second it:
+ * The camera is the client. As fast as it can, over and over, it:
  *   1. takes a photo,
  *   2. sends it to the server with an HTTP POST to /upload,
  *   3. reads the server's reply and turns the servo / switches the flash.
+ * The connection to the server stays open between photos (keep-alive),
+ * so it doesn't have to connect again for every photo. The server answers
+ * right away (its AI runs separately), so the camera never waits for the AI.
+ *
+ * Each photo carries the servo angle it was taken at (header X-Angle), or -1
+ * if the servo was still turning. The server only follows the fire using
+ * photos taken after the servo got where it was told to go.
  *
  * The reply from the server looks like this:
  *     angle=90
@@ -29,7 +36,7 @@ const char* WIFI_SSID     = "your-wifi-name";
 const char* WIFI_PASSWORD = "your-wifi-password";
 // Address of server.py. 192.168.137.1 is the laptop on a Windows hotspot.
 const char* SERVER_URL    = "http://192.168.137.1:8000/upload";
-const int   INTERVAL_MS   = 1000;   // send a photo every second
+const int   INTERVAL_MS   = 0;      // pause between photos, 0 = as fast as possible
 
 // OTA: after one USB upload, pick "fire-detection" under Tools > Port
 const char* OTA_NAME      = "fire-detection";
@@ -38,6 +45,7 @@ const char* OTA_PASSWORD  = "camflash";
 const int SERVO_PIN = 13;
 const int FLASH_PIN = 4;            // the bright white LED on the board
 const bool SERVO_INVERT = true;     // flips left/right to match our mounting
+const int SERVO_SETTLE_MS = 300;    // time to finish a turn (and take a fresh photo)
 
 // ===================== Camera =====================
 void setupCamera() {
@@ -96,12 +104,23 @@ void setupServo() {
   ledc_channel_config(&channel);
 }
 
+int servoAngle = 90;                 // the angle the servo was last told to go to
+unsigned long servoMovedAt = 0;      // when that was
+
 void setServoAngle(int angle) {
   if (SERVO_INVERT) angle = 180 - angle;
   int pulse_us = map(angle, 0, 180, 500, 2500);      // angle -> pulse length
   int duty = (long)pulse_us * 16383 / 20000;         // pulse length -> duty
   ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_4, duty);
   ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_4);
+}
+
+// Turn only if the angle changed, and remember when we did
+void moveServo(int angle) {
+  if (angle == servoAngle) return;
+  servoAngle = angle;
+  servoMovedAt = millis();
+  setServoAngle(angle);
 }
 
 // ===================== Server reply =====================
@@ -113,26 +132,34 @@ int readValue(String reply, String key) {
 }
 
 // ===================== Send one photo =====================
+HTTPClient http;   // kept between photos so the connection can stay open
+
 void sendPhoto() {
+  // Was the servo standing still when this photo was taken?
+  bool settled = millis() - servoMovedAt > SERVO_SETTLE_MS;
   camera_fb_t* photo = esp_camera_fb_get();
   if (!photo) {
     Serial.println("Could not take a photo");
     return;
   }
 
-  HTTPClient http;
+  unsigned long start = millis();
+  http.setReuse(true);                 // keep the connection open for the next photo
   http.begin(SERVER_URL);
   http.setTimeout(5000);               // give up after 5 s if the server doesn't answer
   http.addHeader("Content-Type", "image/jpeg");
+  http.addHeader("X-Angle", String(settled ? servoAngle : -1));
   int code = http.POST(photo->buf, photo->len);
+  int size = photo->len;
   esp_camera_fb_return(photo);         // free the photo memory
 
   if (code == 200) {
     String reply = http.getString();
     int angle = readValue(reply, "angle");
     int flash = readValue(reply, "flash");
-    if (angle >= 0) setServoAngle(constrain(angle, 45, 135));
+    if (angle >= 0) moveServo(constrain(angle, 45, 135));
     if (flash >= 0) digitalWrite(FLASH_PIN, flash == 1 ? HIGH : LOW);
+    Serial.printf("Sent %d KB in %lu ms\n", size / 1024, millis() - start);
   } else {
     Serial.printf("Upload failed: %d\n", code);
   }
@@ -174,11 +201,11 @@ void loop() {
     sendPhoto();
   } else {
     WiFi.reconnect();
+    delay(1000);
   }
 
-  // Wait for the rest of the second, checking for OTA uploads meanwhile
-  while (millis() - start < INTERVAL_MS) {
+  // Check for OTA uploads, then wait if INTERVAL_MS is set
+  do {
     ArduinoOTA.handle();
-    delay(10);
-  }
+  } while (millis() - start < INTERVAL_MS);
 }
