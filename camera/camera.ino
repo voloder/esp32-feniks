@@ -27,6 +27,7 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <ArduinoOTA.h>
+#include <Ticker.h>
 #include "driver/ledc.h"
 #include "soc/soc.h"
 #include "soc/rtc_cntl_reg.h"
@@ -45,7 +46,10 @@ const char* OTA_PASSWORD  = "camflash";
 const int SERVO_PIN = 13;
 const int FLASH_PIN = 4;            // the bright white LED on the board
 const bool SERVO_INVERT = true;     // flips left/right to match our mounting
-const int SERVO_SETTLE_MS = 300;    // time to finish a turn (and take a fresh photo)
+// Servo speed in degrees per second. An SG90 at full speed does about 600 deg/s,
+// so 300 = 50%. Slower = smaller current spikes when it moves. 0 = full speed.
+const float SERVO_SPEED = 300;
+const int SERVO_SETTLE_MS = 200;    // wait after arriving (servo stops shaking, fresh photo)
 
 // ===================== Camera =====================
 void setupCamera() {
@@ -104,23 +108,37 @@ void setupServo() {
   ledc_channel_config(&channel);
 }
 
-int servoAngle = 90;                 // the angle the servo was last told to go to
-unsigned long servoMovedAt = 0;      // when that was
+volatile int servoAngle = 90;           // where the servo should go (from the server)
+volatile float servoPosition = 90;      // where it is right now, moves step by step
+volatile unsigned long servoArrivedAt = 0;  // when it last reached servoAngle
+Ticker servoTicker;                     // calls stepServo() every 20 ms in the background
 
-void setServoAngle(int angle) {
+void setServoAngle(float angle) {
   if (SERVO_INVERT) angle = 180 - angle;
-  int pulse_us = map(angle, 0, 180, 500, 2500);      // angle -> pulse length
-  int duty = (long)pulse_us * 16383 / 20000;         // pulse length -> duty
+  float pulse_us = 500 + angle / 180 * 2000;         // angle -> pulse length (0.5-2.5 ms)
+  int duty = pulse_us * 16383 / 20000;               // pulse length -> duty
   ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_4, duty);
   ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_4);
 }
 
-// Turn only if the angle changed, and remember when we did
-void moveServo(int angle) {
-  if (angle == servoAngle) return;
-  servoAngle = angle;
-  servoMovedAt = millis();
-  setServoAngle(angle);
+// Every 20 ms (once per servo pulse), move a small step towards servoAngle.
+// This runs on its own, so the servo moves smoothly even while a photo is uploading.
+void stepServo() {
+  float target = servoAngle;
+  if (servoPosition == target) return;
+  float step = SERVO_SPEED * 0.02;                   // degrees per 20 ms
+  if (SERVO_SPEED <= 0 || fabs(target - servoPosition) <= step) {
+    servoPosition = target;                          // arrived
+    servoArrivedAt = millis();
+  } else {
+    servoPosition += (target > servoPosition) ? step : -step;
+  }
+  setServoAngle(servoPosition);
+}
+
+// Was the servo standing still at its target long enough for a sharp, fresh photo?
+bool servoSettled() {
+  return servoPosition == servoAngle && millis() - servoArrivedAt > SERVO_SETTLE_MS;
 }
 
 // ===================== Server reply =====================
@@ -136,7 +154,7 @@ HTTPClient http;   // kept between photos so the connection can stay open
 
 void sendPhoto() {
   // Was the servo standing still when this photo was taken?
-  bool settled = millis() - servoMovedAt > SERVO_SETTLE_MS;
+  bool settled = servoSettled();
   camera_fb_t* photo = esp_camera_fb_get();
   if (!photo) {
     Serial.println("Could not take a photo");
@@ -157,7 +175,7 @@ void sendPhoto() {
     String reply = http.getString();
     int angle = readValue(reply, "angle");
     int flash = readValue(reply, "flash");
-    if (angle >= 0) moveServo(constrain(angle, 45, 135));
+    if (angle >= 0) servoAngle = constrain(angle, 45, 135);   // stepServo() moves it there
     if (flash >= 0) digitalWrite(FLASH_PIN, flash == 1 ? HIGH : LOW);
     Serial.printf("Sent %d KB in %lu ms\n", size / 1024, millis() - start);
   } else {
@@ -177,6 +195,7 @@ void setup() {
   setupCamera();
   setupServo();
   setServoAngle(90);
+  servoTicker.attach_ms(20, stepServo);
 
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   WiFi.setSleep(false);

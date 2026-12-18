@@ -82,6 +82,10 @@ If Windows Firewall asks, allow Python on **private and public** networks
 4. After that you can upload over WiFi (OTA): pick **fire-detection** under Tools → Port.
    The password is `camflash` (set in `OTA_PASSWORD`). Keep the same partition scheme for every upload.
 5. The Serial Monitor (115200 baud) shows the WiFi connection and any upload errors.
+6. **Servo speed:** `SERVO_SPEED` in `camera.ino`, in degrees per second. The default 300
+   is about half of an SG90's full speed, which keeps the current spikes on the 5 V rail
+   smaller. Lower it if the board still resets or the photo glitches when the servo moves;
+   0 = full speed.
 
 ## Test without the camera
 
