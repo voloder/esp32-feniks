@@ -1,13 +1,14 @@
 """
 FENIKS - wildfire detection demo server
 
-Every second the server:
-  1. asks the ESP32 camera for a photo (GET http://<camera>/capture),
-  2. runs the AI model on it and draws a box around any flames,
+The ESP32 camera is the client: every second it sends a photo to the
+server (HTTP POST to /upload). For every photo the server:
+  1. runs the AI model on it and draws a box around any flames,
+  2. saves an event (with the photo) in the database when fire appears or disappears,
   3. turns the camera towards the fire, so it stays in the middle of the view,
-  4. saves an event (with the photo) in the database when fire appears or disappears,
-  5. tells the camera which angle and flash to use
-     (GET /servo?angle=90 and GET /flash?on=0).
+  4. answers the camera with the angle and flash it should use:
+         angle=90
+         flash=0
 
 The dashboard (http://localhost:8000) shows the latest photo, the fire
 status, the event log with photos, and buttons to turn the camera and
@@ -17,13 +18,11 @@ Run:  python server.py
 """
 
 import sqlite3
-import threading
 import time
 from datetime import datetime
 
 import cv2
 import numpy as np
-import requests
 from flask import Flask, Response, jsonify, render_template, request
 from huggingface_hub import hf_hub_download
 from ultralytics import YOLO
@@ -32,8 +31,6 @@ from ultralytics import YOLO
 # Settings
 # ---------------------------------------------------------------------------
 PORT = 8000
-CAMERA_IP = "192.168.137.137"   # IP address of the ESP32 (shown in its Serial Monitor)
-INTERVAL = 1                    # seconds between photos
 MIN_CONFIDENCE = 0.35           # the AI must be at least 35% sure it sees fire
 FIRE_TIMEOUT = 5                # seconds without fire before we say "fire is gone"
 ANGLE_MIN, ANGLE_MAX = 45, 135
@@ -82,7 +79,7 @@ print("Model ready. It knows these classes:", model.names)
 # ---------------------------------------------------------------------------
 camera = {"angle": 90, "flash": False}   # what the ESP32 should do
 latest_photo = None       # last photo with boxes drawn on it (JPEG bytes)
-last_photo_time = 0       # when we last got a photo from the camera
+last_photo_time = 0       # when the camera last sent a photo
 last_fire_time = 0        # when fire was last seen
 fire_visible = False      # is there a fire right now?
 fire_confidence = 0.0     # how sure the AI is about the latest photo
@@ -149,21 +146,22 @@ def check_photo(jpeg_bytes):
         follow_fire(fire_x)
 
 
-def camera_loop():
-    """Runs in the background: every second, get a photo and send the settings."""
-    base = f"http://{CAMERA_IP}"
-    while True:
-        try:
-            photo = requests.get(base + "/capture", timeout=5)
-            check_photo(photo.content)
-            requests.get(base + "/servo", params={"angle": camera["angle"]}, timeout=5)
-            requests.get(base + "/flash", params={"on": int(camera["flash"])}, timeout=5)
-        except requests.RequestException:
-            print("Camera not reachable at", base)
-        time.sleep(INTERVAL)
-
-
 app = Flask(__name__)
+
+
+# ---------------------------------------------------------------------------
+# The camera calls this every second.
+# Request:  the photo as JPEG bytes
+# Response: what the camera should do, as plain text:
+#               angle=90
+#               flash=0
+# ---------------------------------------------------------------------------
+@app.route("/upload", methods=["POST"])
+def upload():
+    if not request.data:
+        return "No photo received", 400
+    check_photo(request.data)
+    return f"angle={camera['angle']}\nflash={int(camera['flash'])}\n"
 
 
 # ---------------------------------------------------------------------------
@@ -220,6 +218,5 @@ def dashboard():
 
 if __name__ == "__main__":
     log_event("Server started")
-    threading.Thread(target=camera_loop, daemon=True).start()
-    # host="0.0.0.0" also lets other devices (e.g. a phone) open the dashboard
+    # host="0.0.0.0" lets the ESP32 (and other devices) reach the server over WiFi
     app.run(host="0.0.0.0", port=PORT, threaded=True)
