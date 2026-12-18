@@ -32,8 +32,8 @@
 #include "soc/rtc_cntl_reg.h"
 
 // ===================== Settings (change these) =====================
-const char* WIFI_SSID     = "your-wifi-name";
-const char* WIFI_PASSWORD = "your-wifi-password";
+const char* WIFI_SSID     = "test";
+const char* WIFI_PASSWORD = "testpass";
 // Address of server.py. 192.168.137.1 is the laptop on a Windows hotspot.
 const char* SERVER_URL    = "http://192.168.137.1:8000/upload";
 const int   INTERVAL_MS   = 0;      // pause between photos, 0 = as fast as possible
