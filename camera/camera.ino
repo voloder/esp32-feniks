@@ -25,11 +25,11 @@
 #include "soc/rtc_cntl_reg.h"
 
 // ===================== Settings (change these) =====================
-const char* WIFI_SSID     = "your-wifi-name";
-const char* WIFI_PASSWORD = "your-wifi-password";
+const char* WIFI_SSID     = "test";
+const char* WIFI_PASSWORD = "testpass";
 // Address of server.py. 192.168.137.1 is the laptop on a Windows hotspot.
 const char* SERVER_URL    = "http://192.168.137.1:8000/upload";
-const int   INTERVAL_MS   = 1000;   // send a photo every second
+const int   INTERVAL_MS   = 100;   // send a photo every second
 
 // OTA: after one USB upload, pick "fire-detection" under Tools > Port
 const char* OTA_NAME      = "fire-detection";
