@@ -1,12 +1,12 @@
 # FENIKS: wildfire detection demo
 
-The ESP32-CAM is the client: every second it sends a photo to a Python server on
+The ESP32-CAM is the client: as fast as it can, it sends photos to a Python server on
 the computer. The server uses an AI model to look for flames, draws a box around
 them, saves every fire event with its photo in a database, turns the camera to
 follow the fire, and answers the camera with the angle and flash it should use.
 
 ```
-                POST /upload  (photo, every 1 s)
+                POST /upload  (photos, nonstop)
 ESP32-CAM  ─────────────────────────────────────►  server.py
 (servo +   ◄──── reply: "angle=90  flash=0" ──────  AI model + SQLite
  flash)                                                │
@@ -17,32 +17,42 @@ ESP32-CAM  ───────────────────────
 
 | File | What it does |
 |---|---|
-| `server.py` | Receives photos, runs the AI detection, saves events, serves the dashboard |
+| `server.py` | Receives photos, runs the AI detection in the background, saves events, serves the dashboard |
 | `templates/dashboard.html` | The dashboard page |
 | `camera/camera.ino` | ESP32-CAM program: takes a photo, sends it, applies the reply |
 | `feniks.db` | SQLite database, created when the server runs: every event, with the photo for fire events |
 
 ## How it works
 
-1. **Every second** the camera takes a photo and sends it to the server: `POST /upload`.
-2. The server runs the **AI model** on it: [`rabahdev/fire-smoke-yolov8n`](https://huggingface.co/rabahdev/fire-smoke-yolov8n),
+The camera and the AI never wait for each other:
+
+1. **The camera sends photos nonstop** (`POST /upload`), as fast as its WiFi allows.
+   It keeps one connection open (HTTP keep-alive), so it doesn't reconnect for every
+   photo. The server answers **right away** with what the camera should do:
+   ```
+   angle=90
+   flash=0
+   ```
+   To slow the camera down, set `INTERVAL_MS` in `camera.ino` (e.g. 1000 = one photo per second).
+2. **The AI runs in its own loop** on the server and always takes the **newest** photo.
+   Photos that arrive while it's busy are skipped, so it never falls behind.
+   The model is [`rabahdev/fire-smoke-yolov8n`](https://huggingface.co/rabahdev/fire-smoke-yolov8n),
    a YOLOv8 model trained on the public D-Fire dataset of fire and smoke photos.
    We only use its *fire* class. Every flame it is at least 35% sure about gets a red box.
 3. The server **saves an event** in the SQLite database (`feniks.db`) when fire first
    appears, together with the photo, and again when no fire has been seen for
    5 seconds. It doesn't save every photo.
 4. **Follow the fire:** if the flame is left or right of the middle of the photo,
-   the server turns the camera a few degrees towards it (further away = bigger
-   step, up to 15°), so the fire ends up centered. If the camera turns *away*
-   from the fire, set `FOLLOW_DIRECTION = -1` in `server.py`.
-5. The **reply** to the same POST tells the camera everything it needs:
-   ```
-   angle=90
-   flash=0
-   ```
-6. The **dashboard** asks the server for the status once per second (`/status`)
-   and shows the latest photo (`/photo.jpg`). The event log shows each fire
-   event's photo (`/event_photo/<id>`); click it to open it full size. Its buttons
+   the server changes the angle a few degrees towards it (further away = bigger
+   step, up to 15°), and the camera gets it in its next reply. Each photo carries
+   the angle it was taken at (`X-Angle` header, or -1 while the servo is still turning),
+   and the server only follows using photos taken at the angle it last asked for.
+   Otherwise an old photo would make the camera turn too far. If the camera turns
+   *away* from the fire, set `FOLLOW_DIRECTION = -1` in `server.py`.
+5. The **dashboard** shows the latest checked photo, reloading it as soon as the previous
+   one has loaded, and asks for the status once per second (`/status`), including how
+   many photos per second the camera sends and the AI checks. The event log shows each
+   fire event's photo (`/event_photo/<id>`); click it to open it full size. Its buttons
    change the angle or flash on the server (`/control`), and the camera receives
    them in its next reply.
 

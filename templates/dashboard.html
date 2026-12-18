@@ -127,8 +127,7 @@
         banner.className = "";
       }
 
-      document.getElementById("photo").src = "/photo.jpg?t=" + Date.now();
-      document.getElementById("angle").textContent = "Angle: " + status.angle + "\u00b0";
+      document.getElementById("angle").textContent = "Angle: " + status.angle + "\u00b0 | camera " + status.camera_fps + " photos/s, AI " + status.ai_fps + " photos/s";
       document.getElementById("flash").className = status.flash ? "on" : "";
       // Each event: time + message, and a small photo for fire events (click to enlarge)
       document.getElementById("events").innerHTML = status.events.length
@@ -153,6 +152,13 @@
 
     setInterval(refresh, 1000);
     refresh();
+
+    // The photo reloads on its own: as soon as one has loaded, ask for the next.
+    const photo = document.getElementById("photo");
+    function nextPhoto() { setTimeout(() => photo.src = "/photo.jpg?t=" + Date.now(), 50); }
+    photo.onload = nextPhoto;
+    photo.onerror = () => setTimeout(nextPhoto, 1000);   // no photo yet: try again in a second
+    nextPhoto();
   </script>
 </body>
 
