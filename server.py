@@ -44,6 +44,7 @@ FIRE_TIMEOUT = 5                # seconds without fire before we say "fire is go
 ANGLE_MIN, ANGLE_MAX = 45, 135
 FOLLOW_FIRE = True              # turn the camera towards a detected fire
 FOLLOW_DIRECTION = 1            # set to -1 if the camera turns away from the fire
+BOX_COLOR = (0, 0, 255)            # red (OpenCV colors are blue, green, red)
 DB_FILE = "feniks.db"
 
 # ---------------------------------------------------------------------------
@@ -88,7 +89,9 @@ print("Model ready. It knows these classes:", model.names)
 camera = {"angle": 90, "flash": False}   # what the ESP32 should do
 newest_photo = None       # newest photo from the camera, not checked by the AI yet
 new_photo = threading.Condition()        # wakes up the AI loop when a photo arrives
+live_photo = None         # newest photo from the camera, for the live video
 latest_photo = None       # last checked photo, with boxes drawn on it (JPEG bytes)
+latest_boxes = []         # boxes the AI found in its last checked photo
 last_photo_time = 0       # when the camera last sent a photo
 upload_times = deque(maxlen=10)   # arrival times of the last 10 photos
 check_times = deque(maxlen=10)    # when the AI finished each of the last 10 photos
@@ -96,13 +99,21 @@ last_fire_time = 0        # when fire was last seen
 fire_visible = False      # is there a fire right now?
 fire_confidence = 0.0     # how sure the AI is about the latest photo
 
+def draw_boxes(image, boxes):
+    """Draw boxes on the photo. Each box is (x1, y1, x2, y2, label)."""
+    for x1, y1, x2, y2, label in boxes:
+        cv2.rectangle(image, (x1, y1), (x2, y2), BOX_COLOR, 3)
+        cv2.putText(image, label, (x1, max(20, y1 - 8)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, BOX_COLOR, 2)
+
+
 def detect_fire(image):
-    """Run the AI model on the photo and draw a red box around every flame.
-    Returns (confidence, x) of the most certain flame, where x is its
-    horizontal position: 0 = left edge, 0.5 = middle, 1 = right edge.
-    Returns (0, None) if there is no fire."""
+    """Run the AI model on the photo and find every flame.
+    Returns (confidence, x, boxes): confidence and x of the most certain flame,
+    where x is its horizontal position: 0 = left edge, 0.5 = middle, 1 = right edge,
+    and the boxes to draw. Returns (0, None, []) if there is no fire."""
     result = model(image, conf=MIN_CONFIDENCE, verbose=False)[0]
-    best, best_x = 0.0, None
+    best, best_x, boxes = 0.0, None, []
     width = image.shape[1]
     for box in result.boxes:
         class_name = model.names[int(box.cls)].lower()
@@ -110,12 +121,10 @@ def detect_fire(image):
             continue
         confidence = float(box.conf)
         x1, y1, x2, y2 = map(int, box.xyxy[0])
-        cv2.rectangle(image, (x1, y1), (x2, y2), (0, 0, 255), 3)
-        cv2.putText(image, f"FIRE {confidence:.0%}", (x1, max(20, y1 - 8)),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+        boxes.append((x1, y1, x2, y2, f"FIRE {confidence:.0%}"))
         if confidence > best:
             best, best_x = confidence, (x1 + x2) / 2 / width
-    return best, best_x
+    return best, best_x, boxes
 
 
 def follow_fire(fire_x):
@@ -130,13 +139,14 @@ def follow_fire(fire_x):
 def check_photo(jpeg_bytes, photo_angle):
     """Run the fire detection on one photo and update the state and the log.
     photo_angle is the servo angle the photo was taken at (-1 = servo was still moving)."""
-    global latest_photo, last_fire_time, fire_visible, fire_confidence
+    global latest_photo, latest_boxes, last_fire_time, fire_visible, fire_confidence
 
     image = cv2.imdecode(np.frombuffer(jpeg_bytes, np.uint8), cv2.IMREAD_COLOR)
     if image is None:
         return
 
-    fire_confidence, fire_x = detect_fire(image)
+    fire_confidence, fire_x, latest_boxes = detect_fire(image)
+    draw_boxes(image, latest_boxes)
     latest_photo = cv2.imencode(".jpg", image)[1].tobytes()
     now = time.time()
     check_times.append(now)
@@ -189,13 +199,14 @@ app = Flask(__name__)
 # ---------------------------------------------------------------------------
 @app.route("/upload", methods=["POST"])
 def upload():
-    global newest_photo, last_photo_time
+    global newest_photo, live_photo, last_photo_time
     if not request.data:
         return "No photo received", 400
     photo_angle = int(request.headers.get("X-Angle", -1))
     with new_photo:
         newest_photo = (request.data, photo_angle)   # replaces a photo the AI hasn't reached yet
-        new_photo.notify()
+        live_photo = request.data
+        new_photo.notify_all()      # wake up the AI loop and the live video
     last_photo_time = time.time()
     upload_times.append(last_photo_time)
     return f"angle={camera['angle']}\nflash={int(camera['flash'])}\n"
@@ -203,6 +214,31 @@ def upload():
 # ---------------------------------------------------------------------------
 # Used by the dashboard
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Live video for the dashboard (MJPEG): every photo the camera sends, as soon
+# as it arrives, with the AI's latest boxes drawn on it. The browser shows it
+# with a plain <img src="/stream">.
+# ---------------------------------------------------------------------------
+@app.route("/stream")
+def stream():
+    def frames():
+        shown = None
+        while True:
+            with new_photo:
+                new_photo.wait_for(lambda: live_photo is not shown, timeout=5)
+                shown = live_photo
+            if shown is None:
+                continue
+            image = cv2.imdecode(np.frombuffer(shown, np.uint8), cv2.IMREAD_COLOR)
+            if image is None:
+                continue
+            draw_boxes(image, latest_boxes)
+            jpeg = cv2.imencode(".jpg", image)[1].tobytes()
+            yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+                   str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
+    return Response(frames(), mimetype="multipart/x-mixed-replace; boundary=frame")
+
+
 @app.route("/photo.jpg")
 def photo():
     if latest_photo is None:

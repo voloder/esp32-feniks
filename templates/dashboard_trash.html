@@ -91,7 +91,7 @@
   <div id="banner">Connecting...</div>
   <main>
     <section>
-      <img id="photo" alt="Latest camera photo">
+      <img id="photo" alt="Live camera video">
       <div class="controls">
         <button onclick="turn(-10)">&#9664; Left</button>
         <button onclick="setAngle(90)">Center</button>
@@ -153,12 +153,12 @@
     setInterval(refresh, 1000);
     refresh();
 
-    // The photo reloads on its own: as soon as one has loaded, ask for the next.
+    // Live video: the server keeps sending new photos over this one connection.
+    // If it breaks (e.g. the server restarted), connect again after a second.
     const photo = document.getElementById("photo");
-    function nextPhoto() { setTimeout(() => photo.src = "/photo.jpg?t=" + Date.now(), 50); }
-    photo.onload = nextPhoto;
-    photo.onerror = () => setTimeout(nextPhoto, 1000);   // no photo yet: try again in a second
-    nextPhoto();
+    function connect() { photo.src = "/stream?t=" + Date.now(); }
+    photo.onerror = () => setTimeout(connect, 1000);
+    connect();
   </script>
 </body>
 

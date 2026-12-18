@@ -49,9 +49,11 @@ The camera and the AI never wait for each other:
    and the server only follows using photos taken at the angle it last asked for.
    Otherwise an old photo would make the camera turn too far. If the camera turns
    *away* from the fire, set `FOLLOW_DIRECTION = -1` in `server.py`.
-5. The **dashboard** shows the latest checked photo, reloading it as soon as the previous
-   one has loaded, and asks for the status once per second (`/status`), including how
-   many photos per second the camera sends and the AI checks. The event log shows each
+5. The **dashboard** shows live video (`/stream`, MJPEG): every photo the camera
+   sends, as soon as it arrives, with the AI's latest boxes drawn on it. So the video
+   runs at the camera's speed even when the AI is slower. It asks for the status once
+   per second (`/status`), including how many photos per second the camera sends and
+   the AI checks. The event log shows each
    fire event's photo (`/event_photo/<id>`); click it to open it full size. Its buttons
    change the angle or flash on the server (`/control`), and the camera receives
    them in its next reply.

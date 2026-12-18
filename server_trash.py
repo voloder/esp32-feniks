@@ -40,6 +40,7 @@ PORT = 8000
 MIN_CONFIDENCE = 0.30           # the model's author found 0.30 works best
 TRASH_TIMEOUT = 5               # seconds without litter before we say "area is clean"
 ANGLE_MIN, ANGLE_MAX = 45, 135
+BOX_COLOR = (0, 165, 255)          # orange (OpenCV colors are blue, green, red)
 DB_FILE = "trash.db"
 
 # ---------------------------------------------------------------------------
@@ -85,7 +86,9 @@ print("Model ready. It knows these classes:", model.names)
 camera = {"angle": 90, "flash": False}   # what the ESP32 should do
 newest_photo = None       # newest photo from the camera, not checked by the AI yet
 new_photo = threading.Condition()        # wakes up the AI loop when a photo arrives
+live_photo = None         # newest photo from the camera, for the live video
 latest_photo = None       # last checked photo, with boxes drawn on it (JPEG bytes)
+latest_boxes = []         # boxes the AI found in its last checked photo
 last_photo_time = 0       # when the camera last sent a photo
 upload_times = deque(maxlen=10)   # arrival times of the last 10 photos
 check_times = deque(maxlen=10)    # when the AI finished each of the last 10 photos
@@ -94,31 +97,39 @@ trash_visible = False     # is there litter in view right now?
 summary = ""              # what is in the latest photo, e.g. "2 can, 1 bottle"
 
 
+def draw_boxes(image, boxes):
+    """Draw boxes on the photo. Each box is (x1, y1, x2, y2, label)."""
+    for x1, y1, x2, y2, label in boxes:
+        cv2.rectangle(image, (x1, y1), (x2, y2), BOX_COLOR, 3)
+        cv2.putText(image, label, (x1, max(20, y1 - 8)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, BOX_COLOR, 2)
+
+
 def detect_trash(image):
-    """Run the AI model on the photo and draw a box around every piece of litter.
-    Returns a short summary like "2 can, 1 bottle", or "" if nothing was found."""
+    """Run the AI model on the photo and find every piece of litter.
+    Returns (summary, boxes): a short summary like "2 can, 1 bottle"
+    ("" if nothing was found) and the boxes to draw."""
     result = model(image, conf=MIN_CONFIDENCE, verbose=False)[0]
-    found = Counter()
+    found, boxes = Counter(), []
     for box in result.boxes:
         name = model.names[int(box.cls)]
         confidence = float(box.conf)
         x1, y1, x2, y2 = map(int, box.xyxy[0])
-        cv2.rectangle(image, (x1, y1), (x2, y2), (0, 165, 255), 3)
-        cv2.putText(image, f"{name} {confidence:.0%}", (x1, max(20, y1 - 8)),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 165, 255), 2)
+        boxes.append((x1, y1, x2, y2, f"{name} {confidence:.0%}"))
         found[name] += 1
-    return ", ".join(f"{count} {name}" for name, count in found.most_common())
+    return ", ".join(f"{count} {name}" for name, count in found.most_common()), boxes
 
 
 def check_photo(jpeg_bytes):
     """Run the litter detection on one photo and update the state and the log."""
-    global latest_photo, last_trash_time, trash_visible, summary
+    global latest_photo, latest_boxes, last_trash_time, trash_visible, summary
 
     image = cv2.imdecode(np.frombuffer(jpeg_bytes, np.uint8), cv2.IMREAD_COLOR)
     if image is None:
         return
 
-    summary = detect_trash(image)
+    summary, latest_boxes = detect_trash(image)
+    draw_boxes(image, latest_boxes)
     latest_photo = cv2.imencode(".jpg", image)[1].tobytes()
     now = time.time()
     check_times.append(now)
@@ -166,12 +177,13 @@ app = Flask(__name__)
 # ---------------------------------------------------------------------------
 @app.route("/upload", methods=["POST"])
 def upload():
-    global newest_photo, last_photo_time
+    global newest_photo, live_photo, last_photo_time
     if not request.data:
         return "No photo received", 400
     with new_photo:
         newest_photo = request.data      # replaces a photo the AI hasn't reached yet
-        new_photo.notify()
+        live_photo = request.data
+        new_photo.notify_all()      # wake up the AI loop and the live video
     last_photo_time = time.time()
     upload_times.append(last_photo_time)
     return f"angle={camera['angle']}\nflash={int(camera['flash'])}\n"
@@ -179,6 +191,31 @@ def upload():
 # ---------------------------------------------------------------------------
 # Used by the dashboard
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Live video for the dashboard (MJPEG): every photo the camera sends, as soon
+# as it arrives, with the AI's latest boxes drawn on it. The browser shows it
+# with a plain <img src="/stream">.
+# ---------------------------------------------------------------------------
+@app.route("/stream")
+def stream():
+    def frames():
+        shown = None
+        while True:
+            with new_photo:
+                new_photo.wait_for(lambda: live_photo is not shown, timeout=5)
+                shown = live_photo
+            if shown is None:
+                continue
+            image = cv2.imdecode(np.frombuffer(shown, np.uint8), cv2.IMREAD_COLOR)
+            if image is None:
+                continue
+            draw_boxes(image, latest_boxes)
+            jpeg = cv2.imencode(".jpg", image)[1].tobytes()
+            yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " +
+                   str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
+    return Response(frames(), mimetype="multipart/x-mixed-replace; boundary=frame")
+
+
 @app.route("/photo.jpg")
 def photo():
     if latest_photo is None:
