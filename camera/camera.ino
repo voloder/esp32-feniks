@@ -150,7 +150,8 @@ int readValue(String reply, String key) {
 }
 
 // ===================== Send one photo =====================
-HTTPClient http;   // kept between photos so the connection can stay open
+HTTPClient http;     // kept between photos so the connection can stay open
+WiFiClient wifi;     // the network connection HTTPClient uses
 
 void sendPhoto() {
   // Was the servo standing still when this photo was taken?
@@ -163,11 +164,16 @@ void sendPhoto() {
 
   unsigned long start = millis();
   http.setReuse(true);                 // keep the connection open for the next photo
-  http.begin(SERVER_URL);
+  http.begin(wifi, SERVER_URL);
   http.setTimeout(5000);               // give up after 5 s if the server doesn't answer
   http.addHeader("Content-Type", "image/jpeg");
   http.addHeader("X-Angle", String(settled ? servoAngle : -1));
   int code = http.POST(photo->buf, photo->len);
+  // Send every piece of the photo immediately ("no delay"). By default the ESP32
+  // holds back the last small piece of each photo until the laptop confirms the
+  // previous ones, and Windows waits up to 200 ms before confirming. That made
+  // some photos arrive 200 ms late. (Takes effect from the next photo on.)
+  wifi.setNoDelay(true);
   int size = photo->len;
   esp_camera_fb_return(photo);         // free the photo memory
 
