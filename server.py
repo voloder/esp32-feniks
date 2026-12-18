@@ -207,8 +207,11 @@ def upload():
         newest_photo = (request.data, photo_angle)   # replaces a photo the AI hasn't reached yet
         live_photo = request.data
         new_photo.notify_all()      # wake up the AI loop and the live video
-    last_photo_time = time.time()
-    upload_times.append(last_photo_time)
+    now = time.time()
+    if last_photo_time and now - last_photo_time > 0.5:      # to find where freezes come from
+        print(datetime.now().strftime("%H:%M:%S"), f"no photo from the camera for {now - last_photo_time:.1f} s")
+    last_photo_time = now
+    upload_times.append(now)
     return f"angle={camera['angle']}\nflash={int(camera['flash'])}\n"
 
 # ---------------------------------------------------------------------------

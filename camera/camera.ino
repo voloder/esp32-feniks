@@ -156,13 +156,13 @@ WiFiClient wifi;     // the network connection HTTPClient uses
 void sendPhoto() {
   // Was the servo standing still when this photo was taken?
   bool settled = servoSettled();
+  unsigned long start = millis();
   camera_fb_t* photo = esp_camera_fb_get();
   if (!photo) {
-    Serial.println("Could not take a photo");
+    Serial.printf("Could not take a photo (waited %lu ms)\n", millis() - start);
     return;
   }
-
-  unsigned long start = millis();
+  unsigned long captured = millis();
   http.setReuse(true);                 // keep the connection open for the next photo
   http.begin(wifi, SERVER_URL);
   http.setTimeout(5000);               // give up after 5 s if the server doesn't answer
@@ -183,10 +183,15 @@ void sendPhoto() {
     int flash = readValue(reply, "flash");
     if (angle >= 0) servoAngle = constrain(angle, 45, 135);   // stepServo() moves it there
     if (flash >= 0) digitalWrite(FLASH_PIN, flash == 1 ? HIGH : LOW);
-    Serial.printf("Sent %d KB in %lu ms\n", size / 1024, millis() - start);
-  } else {
-    Serial.printf("Upload failed: %d\n", code);
   }
+  // One line per photo, to find where the time goes when the video freezes:
+  // "camera" = waiting for the photo, "upload" = sending it and getting the reply.
+  unsigned long total = millis() - start;
+  Serial.printf("%s%d KB  camera %lu ms  upload %lu ms  WiFi %d dBm",
+                total > 500 ? "SLOW  " : "", size / 1024, captured - start,
+                millis() - captured, WiFi.RSSI());
+  if (code == 200) Serial.println();
+  else Serial.printf("  FAILED: %s\n", http.errorToString(code).c_str());
   http.end();
 }
 
